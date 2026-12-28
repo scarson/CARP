@@ -103,7 +103,7 @@ The test suite itself is code. It decays if not maintained. Messy test infrastru
 
 CARP streams, and it publishes. Both fail quietly. See PUB-1 – PUB-4 in `implementation-pitfalls.md`.
 
-- [ ] **A streamed response is read while it is still being sent.** Hold the sender open and assert the first bytes have arrived. **🔥 Found in this project:** the live feed delivered nothing, and the dashboard's synthetic fallback hid it.
+- [ ] **A streamed response is read while it is still being sent.** Hold the sender open and assert the first bytes have arrived. **🔥 Found in this project:** the live feed delivered nothing, and behind a proxy with a timeout the dashboard's synthetic entries hid it.
 - [ ] **Two visitors are used wherever output is public.** One sends a secret, the other reads every public surface. **🔥 Found in this project:** query strings appeared in `/ledger`, `/honesty`, the live feed, and other visitors' error pages.
 - [ ] **Tests run from the source tree and from a published build.** **🔥 Found in this project:** `/crimes` answered 404 under `dotnet run` and worked in a container.
 - [ ] **A test that needs a crime allows for the teapot.** One 418 in 500 commits none, so asserting `X-Crime-Id` on a single `/418` fails about twice in a thousand runs.

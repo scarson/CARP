@@ -46,7 +46,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 **The Flaw:** Replacing `Response.Body` with a `MemoryStream`, running the rest of the pipeline, then looking at what was written.
 
-**Why It Matters:** A response that never ends is never sent, so `/crimes/stream` delivers zero bytes and the dashboard falls back to synthetic entries, which look real. A response that is large is held whole, so four 300 MB downloads need over 1 GB and the container answers 502 or is killed. Neither shows in a smoke test with small replies.
+**Why It Matters:** A response that never ends is never sent, so `/crimes/stream` delivers zero bytes and the dashboard's ledger stays empty. Behind a proxy that gives up waiting, the dashboard falls back to synthetic entries, which look real. A response that is large is held whole, so four 300 MB downloads need over 1 GB and the container answers 502 or is killed. Neither shows in a smoke test with small replies.
 
 **The Fix:** Pass writes straight through and remember only whether there were any, as `WatchedBody` in `ErrorPages/Middleware.cs` does. Hold back flushes only while the response is blank and has a case file waiting. YARP completes blank replies with a flush, and that flush would send the blank page.
 
