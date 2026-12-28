@@ -2,11 +2,15 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Carp.Crimes;
 using Carp.Ledger;
+using Carp.Limits;
+using Microsoft.Extensions.Options;
 
 namespace Carp.Endpoints;
 
 public static class CrimeEndpoints
 {
+    public const string LiveFeedPath = "/crimes/stream";
+
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -15,18 +19,20 @@ public static class CrimeEndpoints
 
     public static void MapCrimeEndpoints(this IEndpointRouteBuilder app)
     {
+        app.MapGet("/", () => Results.Redirect("/crimes"));
+
         // Static dashboard — wwwroot/crimes.html mapped at /crimes
-        app.MapGet("/crimes", async (HttpContext http) =>
+        app.MapGet("/crimes", async (HttpContext http, IWebHostEnvironment env) =>
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "wwwroot", "crimes.html");
-            if (!File.Exists(path))
+            var dashboard = env.WebRootFileProvider.GetFileInfo("crimes.html");
+            if (!dashboard.Exists)
             {
                 http.Response.StatusCode = 404;
                 await http.Response.WriteAsync("dashboard not found");
                 return;
             }
             http.Response.ContentType = "text/html; charset=utf-8";
-            await http.Response.SendFileAsync(path);
+            await http.Response.SendFileAsync(dashboard);
         });
 
         // Recent ledger entries as JSON
@@ -54,8 +60,12 @@ public static class CrimeEndpoints
         }, JsonOpts));
 
         // SSE stream — the dashboard subscribes here
-        app.MapGet("/crimes/stream", async (HttpContext http, CrimeLedger ledger, CancellationToken ct) =>
+        app.MapGet(LiveFeedPath, async (HttpContext http, CrimeLedger ledger, IOptions<TrafficLimits> limits,
+            IHostApplicationLifetime host) =>
         {
+            using var closing = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, host.ApplicationStopping);
+            var ct = closing.Token;
+
             http.Response.Headers["Content-Type"] = "text/event-stream";
             http.Response.Headers["Cache-Control"] = "no-cache, no-transform";
             http.Response.Headers["X-Accel-Buffering"] = "no";
@@ -63,18 +73,35 @@ public static class CrimeEndpoints
             var (id, reader) = ledger.Subscribe();
             try
             {
+                // Opens the feed on the client even when there is nothing to report yet.
+                await http.Response.Body.FlushAsync(ct);
+
                 // Send recent backlog first so a fresh dashboard isn't blank
                 foreach (var entry in ledger.Recent(40).Reverse())
                 {
                     await WriteEvent(http, entry, ct);
                 }
 
-                await foreach (var entry in reader.ReadAllAsync(ct))
+                var news = reader.WaitToReadAsync(ct).AsTask();
+                while (true)
                 {
-                    await WriteEvent(http, entry, ct);
+                    try
+                    {
+                        if (!await news.WaitAsync(limits.Value.LiveFeedKeepAlive, ct)) break;
+                    }
+                    catch (TimeoutException)
+                    {
+                        // A line starting with a colon is a comment; browsers ignore it.
+                        await http.Response.WriteAsync(":\n\n", ct);
+                        await http.Response.Body.FlushAsync(ct);
+                        continue;
+                    }
+
+                    while (reader.TryRead(out var entry)) await WriteEvent(http, entry, ct);
+                    news = reader.WaitToReadAsync(ct).AsTask();
                 }
             }
-            catch (OperationCanceledException) { /* client went away */ }
+            catch (OperationCanceledException) { /* client went away, or the precinct is closing */ }
             finally
             {
                 ledger.Unsubscribe(id);

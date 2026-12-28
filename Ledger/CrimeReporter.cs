@@ -48,7 +48,8 @@ public sealed class CrimeReporter : ICrimeReporter
             ctx.RequestPath,
             confession,
             ctx.CommittedAt,
-            ctx.Evidence
+            ctx.Evidence,
+            ctx.RequestId
         ));
 
         // 4. Trace span — span name IS the crime

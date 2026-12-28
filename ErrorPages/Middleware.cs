@@ -1,5 +1,6 @@
 using Carp.Crimes;
 using Carp.Ledger;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Carp.ErrorPages;
 
@@ -24,14 +25,8 @@ public sealed class ErrorPageRouter
         if (!_pages.TryGetValue(statusCode, out var page))
             return Task.CompletedTask;
 
-        // Look up the recent crimes for this request via X-Crime-Id headers, if any.
-        // Simpler: just take the most recent few crimes from the ledger that match
-        // this request's path. Imperfect but fine for the demo aesthetic.
-        var requestPath = http.Request.Path.Value ?? "";
-        var related = _ledger.Recent(50)
-            .Where(c => c.Path.StartsWith(requestPath, StringComparison.Ordinal))
-            .Take(6)
-            .ToList();
+        // Only this request's own crimes. Someone else's belong to someone else.
+        var related = _ledger.CommittedOn(http.TraceIdentifier);
 
         var ctx = new ErrorPageContext
         {
@@ -67,8 +62,8 @@ public sealed class CrimeErrorPageMiddleware
         // Let the request flow normally first. We need to know what status the
         // proxy or downstream code chose, and whether anything was written.
         var originalBody = context.Response.Body;
-        using var buffer = new MemoryStream();
-        context.Response.Body = buffer;
+        var body = new WatchedBody(originalBody, () => _router.CanHandle(context.Response.StatusCode));
+        context.Response.Body = body;
 
         try
         {
@@ -83,22 +78,13 @@ public sealed class CrimeErrorPageMiddleware
         // upstream rendered something — leave it alone. If the body is empty
         // and the status is a "boring" error code we know how to handle, take over.
         var status = context.Response.StatusCode;
-        var hasBody = buffer.Length > 0;
 
-        if (!hasBody && _router.CanHandle(status) && !context.Response.HasStarted)
+        if (!body.HasContent && _router.CanHandle(status) && !context.Response.HasStarted)
         {
             // Clear the suppressed (empty) body and any content-length carryover.
             context.Response.Headers.ContentLength = null;
             context.Response.Headers.Remove("Content-Type");
             await _router.RenderAsync(status, context, BuildDetail(context, status));
-            return;
-        }
-
-        // Otherwise, write through what was buffered.
-        if (hasBody)
-        {
-            buffer.Seek(0, SeekOrigin.Begin);
-            await buffer.CopyToAsync(originalBody);
         }
     }
 
@@ -130,8 +116,61 @@ public sealed class CrimeErrorPageMiddleware
 
         if (http.Request.Headers.TryGetValue("Host", out var host))
             d["host"] = host.ToString();
+
+        if (http.Request.ContentLength is { } sent
+            && http.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize is { } limit
+            && sent > limit)
+        {
+            d["body_bytes"] = sent.ToString();
+            d["limit_bytes"] = limit.ToString();
+        }
         return d;
     }
+}
+
+/// <summary>
+/// Passes a response straight through to the client and notes whether it had any
+/// content. While a response is blank and has a case file waiting, flushes are
+/// held back: a flush would send the blank response before the page could replace it.
+/// </summary>
+internal sealed class WatchedBody(Stream client, Func<bool> hasCaseFile) : Stream
+{
+    public bool HasContent { get; private set; }
+
+    private bool HoldFlush => !HasContent && hasCaseFile();
+
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+    {
+        if (buffer.IsEmpty) return;
+        HasContent = true;
+        await client.WriteAsync(buffer, ct);
+    }
+
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+        WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        if (count == 0) return;
+        HasContent = true;
+        client.Write(buffer, offset, count);
+    }
+
+    public override Task FlushAsync(CancellationToken ct) => HoldFlush ? Task.CompletedTask : client.FlushAsync(ct);
+
+    public override void Flush()
+    {
+        if (!HoldFlush) client.Flush();
+    }
+
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
 }
 
 public static class ErrorPageEndpoints

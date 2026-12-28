@@ -4,7 +4,7 @@
 >
 > **Relationship to testing-pitfalls.md:** This document specifies *what* to implement and *why*. `docs/pitfalls/testing-pitfalls.md` specifies *how to verify* those implementations work correctly. They are complementary — cross-references are noted inline.
 >
-> **Last validated against codebase:** 2026-05-05
+> **Last validated against codebase:** 2026-12-28
 
 ---
 
@@ -26,7 +26,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [EXAMPLE-DOMAIN-1](#1-example-domain-1) | TODO — describe what this section covers | PREFIX-1 – PREFIX-N | §1.C |
+| 1 | [Public Exposure](#section-1-public-exposure) | Anything a stranger can reach: responses, the ledger, visitor identity, backends | PUB-1 – PUB-5 | §1.C |
 | 2 | [EXAMPLE-DOMAIN-2](#2-example-domain-2) | TODO — describe what this section covers | PREFIX-1 – PREFIX-N | §2.C |
 | — | [Orchestration](#orchestration) | Parallel subagent dispatch and output persistence | ORCH-1 | §Orchestration.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
@@ -34,35 +34,73 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 ---
 
-# Section 1: EXAMPLE-DOMAIN-1
+# Section 1: Public Exposure
 
-<!-- TODO: rename this section to your project's first domain (e.g. "Authentication & Security", "Data Pipeline", "API Handlers"). Delete this comment. -->
-
-> **Reader context:** I'm building or reviewing [what this domain covers].
+> **Reader context:** I'm building or reviewing anything a stranger on the internet can reach.
 >
-> TODO — describe the shape of the pitfalls in this section and why they matter.
+> CARP publishes what it does. That is the point of it, and it is why what goes into a crime, and who counts as a visitor, need care.
 
 ---
 
-### PREFIX-1: TODO — First Pitfall Title
+### PUB-1: Response Held in Memory to Inspect It
 
-<!-- TODO: replace this example with a real pitfall entry. Use the Flaw → Why → Fix → Lesson structure for complex findings, or a single condensed paragraph for simple ones. See §How to Add a Pitfall below. -->
+**The Flaw:** Replacing `Response.Body` with a `MemoryStream`, running the rest of the pipeline, then looking at what was written.
 
-**The Flaw:** TODO — what the code does wrong or what's missing.
+**Why It Matters:** A response that never ends is never sent, so `/crimes/stream` delivers zero bytes and the dashboard's ledger stays empty. Behind a proxy that gives up waiting, the dashboard falls back to synthetic entries, which look real. A response that is large is held whole, so four 300 MB downloads need over 1 GB and the container answers 502 or is killed. Neither shows in a smoke test with small replies.
 
-**Why It Matters:** TODO — the production failure mode. What breaks, for whom, and why it's hard to detect.
+**The Fix:** Pass writes straight through and remember only whether there were any, as `WatchedBody` in `ErrorPages/Middleware.cs` does. Hold back flushes only while the response is blank and has a case file waiting. YARP completes blank replies with a flush, and that flush would send the blank page.
 
-**The Fix:** TODO — the specific code change or pattern to apply. Include a code example when the fix is non-trivial.
+**The Lesson:** Middleware MUST decide from the status and from whether content was written, never from the content itself.
 
-**The Lesson:** TODO — the generalizable principle. What should the reader watch for in future code?
+### PUB-2: Visitor Input Published in the Ledger
+
+**The Flaw:** Building a `CrimeContext` from `Request.Path` and `Request.QueryString`, or copying a path, method, header, or token into `Evidence`. Leaving the `Yarp` log level at `Information`, where it logs every address it forwards to.
+
+**Why It Matters:** `/ledger`, `/honesty`, and `/crimes/stream` are open to everyone. A token in one visitor's query becomes readable by every other, and anyone can write on the dashboard by requesting a path of their choosing.
+
+**The Fix:** `CrimeContext.From` records the route that matched, and the method only if HTTP defines it. Evidence holds values CARP chose, or values matched against a fixed list, as `RecognisedProbes` does. To tie a crime to its request, use `RequestId`, which is never serialized.
+
+**The Lesson:** Before adding an evidence key, ask what a stranger could make it say. `crypto.jwt_alg_none` still records the token's subject, which is one more reason it is off by default.
+
+### PUB-3: Every Visitor Shares the Tunnel's Address
+
+**The Flaw:** Using `Connection.RemoteIpAddress` as a visitor's identity.
+
+**Why It Matters:** Behind a tunnel every connection comes from `cloudflared`, so one busy visitor uses up everyone's limit and all visitors share one captive session. Trusting `CF-Connecting-IP` from anyone is no better: a visitor then claims a new address per request. IPv6 has the same hole, because one household holds 2^64 addresses.
+
+**The Fix:** Key on `Visitor.KeyFor(http)`, which counts an IPv6 /64 as one. `UseForwardedHeaders` restores the address, and only for loopback and the networks in `TrustedProxies`. Anything kept per visitor MUST have a size limit.
+
+**The Lesson:** Identity comes from something the visitor cannot choose.
+
+### PUB-4: An Echoing Backend Publishes the Host's Address
+
+**The Flaw:** Running a public instance with the default backend, `httpbin.org`.
+
+**Why It Matters:** Its `/ip` and `/get` pages return the chain of addresses the request came through. The last one is the host's own internet connection, which a tunnel exists to hide.
+
+**The Fix:** `compose.yaml` runs a local httpbin on a network with no route out. It also lists the response headers a backend may send, because httpbin returns any header it is asked for: `Refresh` sends a visitor elsewhere, and `Set-Cookie` can reach the parent domain.
+
+**The Lesson:** A proxy's backend sees the proxy. Check what it says about its caller, and what it can be made to say, before letting strangers ask.
+
+### PUB-5: Unread Request Bodies Wait in Memory
+
+**The Flaw:** Relying on `MaxRequestBodySize` to bound what a request can cost.
+
+**Why It Matters:** That limit applies when an endpoint reads the body. `/ledger` and `/crimes/stream` never do, so Kestrel's transport keeps up to 1 MB of unread body for as long as each request is open. One visitor, inside every per-minute limit, ran a 256 MB container out of memory.
+
+**The Fix:** `TrafficLimits` sets `SocketTransportOptions.MaxReadBufferSize` to 64 KB and caps requests in flight, per visitor and overall. With every permitted place taken by such a request, CARP uses about 120 MB.
+
+**The Lesson:** Count what a request holds while it is open, not only how many arrive. When testing a limit under load, check that the load reached it: replies that finish instantly never fill the places.
 
 ---
 
 ### Review Checklist
 
-<!-- TODO: one checkbox per pitfall above. Each item is a pass/fail check. Example format: -->
-
-- [ ] **Check derived from PREFIX-1** — TODO
+- [ ] **No middleware buffers a response** — nothing assigns a `MemoryStream` to `Response.Body` (PUB-1)
+- [ ] **No crime carries visitor input** — `RequestPath` is the route and each evidence value is chosen by CARP or matched to a list (PUB-2)
+- [ ] **Per-visitor state is keyed with `Visitor.KeyFor` and bounded** (PUB-3)
+- [ ] **A public instance's backend is local, and its response headers are listed** (PUB-4)
+- [ ] **Anything held open is capped per visitor and overall** (PUB-5)
 
 ---
 
@@ -103,7 +141,8 @@ Pitfalls that arise when a session dispatches parallel subagents and consolidate
 <!-- - Added PREFIX-N (<title>) — <what and why> -->
 <!-- - Updated PREFIX-M — <what changed> -->
 
-TODO — add entries as this document evolves.
+## 2026-12-28 — Preparing a public instance
+- Added PUB-1 – PUB-5, found by running CARP in a memory-limited container and attacking it as a stranger would.
 
 ---
 
@@ -114,7 +153,11 @@ TODO — add entries as this document evolves.
 | ID | Title | Severity | Status | Domain |
 |----|-------|----------|--------|--------|
 | ORCH-1 | Analysis Dispatches Must Persist Findings | HIGH | VALIDATED | Orchestration |
-| PREFIX-1 | TODO | TODO | TODO | Section 1 |
+| PUB-1 | Response Held in Memory to Inspect It | CRITICAL | VALIDATED | Public Exposure |
+| PUB-2 | Visitor Input Published in the Ledger | CRITICAL | VALIDATED | Public Exposure |
+| PUB-3 | Every Visitor Shares the Tunnel's Address | HIGH | VALIDATED | Public Exposure |
+| PUB-4 | An Echoing Backend Publishes the Host's Address | CRITICAL | VALIDATED | Public Exposure |
+| PUB-5 | Unread Request Bodies Wait in Memory | CRITICAL | VALIDATED | Public Exposure |
 
 Severity levels: `CRITICAL` (production data loss / security), `HIGH` (correctness bug under predictable conditions), `MEDIUM` (correctness bug under edge cases), `LOW` (cleanliness / clarity).
 

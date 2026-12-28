@@ -31,16 +31,34 @@ public sealed class CrimeContext
 {
     public required string CrimeId { get; init; }
     public required DateTimeOffset CommittedAt { get; init; }
+
+    /// <summary>A method HTTP defines, or "?". Visitors can invent their own.</summary>
     public required string Method { get; init; }
+
+    /// <summary>
+    /// The route that matched, not the path or query the visitor sent. The ledger
+    /// is public, and paths and queries carry tokens and names.
+    /// </summary>
     public required string RequestPath { get; init; }
+
+    /// <summary>Ties a crime to the request it was committed on. Never published.</summary>
+    public required string RequestId { get; init; }
+
     public Dictionary<string, string> Evidence { get; init; } = new();
+
+    private static readonly HashSet<string> PublishedMethods =
+    [
+        HttpMethods.Get, HttpMethods.Head, HttpMethods.Post, HttpMethods.Put, HttpMethods.Patch,
+        HttpMethods.Delete, HttpMethods.Options, HttpMethods.Trace, HttpMethods.Connect
+    ];
 
     public static CrimeContext From(HttpContext http, string crimeId) => new()
     {
         CrimeId = crimeId,
         CommittedAt = DateTimeOffset.UtcNow,
-        Method = http.Request.Method,
-        RequestPath = http.Request.Path + http.Request.QueryString
+        Method = PublishedMethods.Contains(http.Request.Method) ? http.Request.Method : "?",
+        RequestPath = (http.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "?",
+        RequestId = http.TraceIdentifier
     };
 }
 

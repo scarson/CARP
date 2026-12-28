@@ -29,6 +29,7 @@ CARP is **not**:
 - **Transforms** (`Transforms/`) — YARP request/response transforms that perform misbehavior, then call the reporter.
 - **Error pages** (`ErrorPages/`) — case-file-styled HTML/JSON/SVG/text for HTTP error codes; centerpiece is the 418.
 - **Endpoints** (`Endpoints/`) — `/crimes`, `/ledger`, `/honesty`, `/crimes/stream` (SSE), captive-portal API.
+- **Limits** (`Limits/`) — who a visitor is, and how much one visitor, or all of them, may ask for.
 - **Dashboard** (`wwwroot/crimes.html`) — single-file live dashboard consuming the SSE stream.
 
 ## Principles
@@ -93,7 +94,7 @@ When presenting options to Sam, prefer the complete option over the shortcut. Wh
     3. Write ONLY enough code to make the failing test pass
     4. Run the test to confirm success
     5. Refactor if needed while keeping tests green
-- **Scope.** "Feature or bugfix" means production code in CARP's domain directories (`Crimes/`, `Ledger/`, `Transforms/`, `ErrorPages/`, `Endpoints/`) and `Program.cs`. TDD does NOT apply to: documentation (`docs/`, `*.md`), configuration (`appsettings.json`, `*.csproj`, `dnsmasq.conf.sample`), the dashboard (`wwwroot/crimes.html`), or scripts. CARP currently has no test framework — when one is added, this bullet should be re-validated and the smoke-test sequence in §Build & Dev Commands replaced or supplemented.
+- **Scope.** "Feature or bugfix" means production code in CARP's domain directories (`Crimes/`, `Ledger/`, `Transforms/`, `ErrorPages/`, `Endpoints/`, `Limits/`) and `Program.cs`. TDD does NOT apply to: documentation (`docs/`, `*.md`), configuration (`appsettings.json`, `*.csproj`, `dnsmasq.conf.sample`), the dashboard (`wwwroot/crimes.html`), or scripts. Tests live in `tests/Carp.Tests` (xunit) and run CARP on a real port against a real local backend.
 
 ## Writing code
 
@@ -379,12 +380,13 @@ Things actively rejected during design. Do NOT reintroduce without explicit conv
 dotnet --version          # confirm net10 SDK present
 dotnet restore            # pull NuGet packages (YARP 2.3.0)
 dotnet build              # compile
+dotnet test               # the automated suite, about ten seconds
 dotnet run --project Carp.csproj
 ```
 
 Default URL: `http://localhost:5050`. Override via `Urls` in `appsettings.json` or `ASPNETCORE_URLS`.
 
-**Smoke test sequence** (no automated tests yet — this is the verification approach):
+**Smoke test sequence** (what the automated suite does not cover: how it looks and reads):
 
 ```bash
 curl http://localhost:5050/honesty
@@ -413,7 +415,6 @@ Then open `http://localhost:5050/crimes` in a browser, send a few requests throu
 - Port 5050 in use → set `ASPNETCORE_URLS=http://localhost:NNNN`.
 - NuGet restore fails offline → the project requires online restore for first build.
 - Dashboard ticker is static when opened via `file://` → that's the synthetic fallback; run the server.
-- Adding a small integration test project would be welcome but is not blocking anything.
 
 ## Tech Stack
 
@@ -424,8 +425,8 @@ Then open `http://localhost:5050/crimes` in a browser, send a few requests throu
 | HTTP server | ASP.NET Core minimal APIs |
 | Observability | Built-in `ILogger` + `Meter` (OTel-compatible) + custom in-memory ledger + SSE stream |
 | Dashboard | Static HTML/CSS/JS in `wwwroot/`, consuming Server-Sent Events from `/crimes/stream` |
-| Tests | None automated yet — manual smoke testing only |
-| Packaging | Single project, `dotnet run` |
+| Tests | xunit in `tests/Carp.Tests`, over real HTTP; manual smoke testing for the aesthetic surface |
+| Packaging | `dotnet run`, or `Dockerfile` and `compose.yaml` for a public instance behind a Cloudflare Tunnel |
 
 ## Architecture (Key Points)
 
@@ -464,7 +465,9 @@ Both are off by default in `appsettings.json` under `"Crimes": { "JwtAlgNone": f
 In `Program.cs`:
 
 ```csharp
-app.UseMiddleware<CrimeErrorPageMiddleware>();   // first — buffers responses
+app.UseMiddleware<CrimeErrorPageMiddleware>();   // first — replaces blank errors with case files
+app.UseForwardedHeaders();                        // the visitor's own address, as the tunnel reports it
+app.UseRateLimiter();                             // counted per visitor, so after the address is known
 app.MapCrimeEndpoints();                          // /crimes, /ledger, /honesty, /crimes/stream
 app.MapCaptivePortalEndpoints();                  // /captive/*, /probe/*
 app.MapErrorPageEndpoints();                      // /418, /502, etc. for direct access
@@ -531,9 +534,11 @@ Cross-cutting engineering decisions that survive scrutiny. The voice rules in §
 
 READ `docs/pitfalls/implementation-pitfalls.md` before writing code, and `docs/pitfalls/testing-pitfalls.md` before writing tests. Critical items:
 
-<!-- TODO: Top 3-5 non-obvious traps with tag references (e.g., `(YARP-1)`).
-Example: "**No `app.MapReverseProxy` before `MapCrimeEndpoints`.** Crime endpoints get
-proxied to the upstream. (MW-1)" -->
+- **Never hold a response in memory to decide what to do with it.** The live feed goes silent and large downloads exhaust the container. (PUB-1)
+- **The ledger is public. Nothing a visitor sent goes into a crime.** Record the route and values CARP chose, never a path, query, method, header, or body. (PUB-2)
+- **Never key anything on `RemoteIpAddress` directly.** Use `Visitor.KeyFor`. (PUB-3)
+- **Never point a public instance at a backend that echoes its caller's address.** It publishes the host's own. (PUB-4)
+- **Never rely on the body size limit alone.** An endpoint that ignores its request body still pays for it. (PUB-5)
 
 ### Universal Gotchas
 
@@ -626,6 +631,8 @@ carp/
 ├── Program.cs                           # DI wiring, middleware order, transform pipeline
 ├── appsettings.json                     # YARP routes, crime opt-ins
 ├── dnsmasq.conf.sample                  # full Option 114 captive portal demo
+├── Dockerfile                           # CARP as an unprivileged container
+├── compose.yaml                         # public instance: CARP, a local backend, cloudflared
 ├── README.md                            # public-facing
 ├── handoff.md                           # transient Claude-web → repo bootstrap (see §Conventions)
 ├── CLAUDE.md                            # this file (Claude Code)
@@ -651,6 +658,11 @@ carp/
 ├── Endpoints/
 │   ├── CrimeEndpoints.cs                # /crimes, /ledger, /honesty, /crimes/stream
 │   └── CaptivePortalEndpoints.cs        # /captive/*, /probe/*
+├── Limits/
+│   ├── TrafficLimits.cs                 # caps per visitor and overall, from the "Limits" section
+│   └── Visitor.cs                       # one key per visitor; which proxies may name one
+├── tests/
+│   └── Carp.Tests/                      # xunit, real HTTP, no mocks
 └── wwwroot/
     └── crimes.html                      # the live dashboard (~1200 lines)
 ```

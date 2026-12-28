@@ -2,6 +2,8 @@ using System.Text.Json;
 using Carp.Crimes;
 using Carp.ErrorPages;
 using Carp.Ledger;
+using Carp.Limits;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Carp.Endpoints;
 
@@ -25,10 +27,27 @@ public static class CaptivePortalEndpoints
         "https://crimes.local/the-load-bearing-zero",
     };
 
-    // Per-client state, keyed by IP. In-memory only; the proxy's memory is short.
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ClientState> _state = new();
+    // Per-client state, keyed by visitor. In-memory only; the proxy's memory is short.
+    private static readonly CaptiveSessions _sessions = new(capacity: 10_000);
 
-    private sealed class ClientState
+    // What operating systems ask for when they test a connection. Any other path is
+    // the visitor's own wording and stays out of the public ledger.
+    private static readonly HashSet<string> RecognisedProbes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "/probe/hotspot-detect.html",
+        "/probe/library/test/success.html",
+        "/probe/generate_204",
+        "/probe/gen_204",
+        "/probe/connecttest.txt",
+        "/probe/ncsi.txt",
+        "/probe/redirect",
+        "/probe/success.txt",
+        "/probe/canonical.html",
+        "/probe/check_network_status.txt",
+        "/probe/nm",
+    };
+
+    public sealed class ClientState
     {
         public DateTimeOffset SessionStarted { get; set; } = DateTimeOffset.UtcNow;
         public DateTimeOffset LastVenueChange { get; set; } = DateTimeOffset.MinValue;
@@ -38,12 +57,27 @@ public static class CaptivePortalEndpoints
         public int FlipsThisMinute { get; set; }
     }
 
+    /// <summary>Remembers a limited number of visitors, each until an hour after they were last seen.</summary>
+    public sealed class CaptiveSessions(int capacity)
+    {
+        private readonly MemoryCache _byVisitor = new(new MemoryCacheOptions { SizeLimit = capacity });
+
+        public int Count => _byVisitor.Count;
+
+        public ClientState For(string visitor) => _byVisitor.GetOrCreate(visitor, entry =>
+        {
+            entry.Size = 1;
+            entry.SlidingExpiration = TimeSpan.FromHours(1);
+            return new ClientState();
+        })!;
+    }
+
     public static void MapCaptivePortalEndpoints(this IEndpointRouteBuilder app)
     {
         // The RFC 8908 session endpoint. This is what DHCP option 114 points to.
         app.MapGet("/captive/api/session", async (HttpContext http, CrimeLedger ledger, ICrimeReporter reporter) =>
         {
-            var state = GetState(http);
+            var state = _sessions.For(Visitor.KeyFor(http));
             var now = DateTimeOffset.UtcNow;
 
             // Yo-yo behavior: if we just answered captive=true, sometimes flip to false
@@ -108,9 +142,10 @@ public static class CaptivePortalEndpoints
             await http.Response.WriteAsync(json);
         });
 
-        app.MapPost("/captive/api/end", (HttpContext http) =>
+        app.MapMethods("/captive/api/end", [HttpMethods.Get, HttpMethods.Post], (HttpContext http) =>
         {
             // RFC 8908 client signals "I'm done with the captive session." We pretend.
+            // The portal page's "I Accept" link arrives as a GET.
             http.Response.StatusCode = 204;
             return Task.CompletedTask;
         });
@@ -132,10 +167,9 @@ public static class CaptivePortalEndpoints
         // For the demo, we expose them under /probe/ so a curl will hit them.
         app.MapGet("/probe/{**path}", (HttpContext http, ICrimeReporter reporter) =>
         {
-            var target = http.Request.Path.Value ?? "?";
-
             var crimeCtx = CrimeContext.From(http, CrimeId.Generate());
-            crimeCtx.Evidence["probe_target"] = target;
+            if (RecognisedProbes.TryGetValue(http.Request.Path.Value ?? "", out var target))
+                crimeCtx.Evidence["probe_target"] = target;
             crimeCtx.Evidence["returned_status"] = "302";
             reporter.Report(new ProbeTamperingCrime(), crimeCtx, http);
 
@@ -144,12 +178,6 @@ public static class CaptivePortalEndpoints
             http.Response.Redirect("/captive/portal", permanent: false);
             return Task.CompletedTask;
         });
-    }
-
-    private static ClientState GetState(HttpContext http)
-    {
-        var key = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        return _state.GetOrAdd(key, _ => new ClientState());
     }
 
     private static string CaptivePortalLanding() => """
