@@ -10,10 +10,19 @@ services:
       # cloudflared is the only visitor on this network that speaks for others.
       TrustedProxies__0: 172.31.17.0/24
       ReverseProxy__Clusters__demoCluster__Destinations__destination1__Address: http://backend:8080/
+      # The backend sends any header it is asked for. Without a list, a link could make this
+      # hostname redirect elsewhere (Refresh) or set cookies for its parent domain (Set-Cookie).
+      ReverseProxy__Routes__demo__Transforms__1__ResponseHeadersAllowed: Content-Type;Content-Length;Content-Encoding;Content-Range;Accept-Ranges;ETag;Last-Modified;Location;Retry-After;Vary;Allow
+      # Backend replies repeat the visitor's own address and headers, so Cloudflare must not cache them.
+      ReverseProxy__Routes__demo__Transforms__2__ResponseHeader: Cache-Control
+      ReverseProxy__Routes__demo__Transforms__2__Set: no-store
+      ReverseProxy__Routes__demo__Transforms__2__When: Always
+      # Holds cloudflared's address on the inside network, which the backend would repeat.
+      ReverseProxy__Routes__demo__Transforms__3__RequestHeaderRemove: X-Original-For
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 256m
+    mem_limit: 512m
     pids_limit: 200
     logging: &logging
       driver: json-file
@@ -26,7 +35,7 @@ services:
     restart: unless-stopped
     networks: [inside]
     environment:
-      # /proxy/redirect-to may send visitors nowhere else, so the hostname cannot lend itself to phishing.
+      # The only place /proxy/redirect-to may send a visitor.
       ALLOWED_REDIRECT_DOMAINS: example.com
     read_only: true
     cap_drop: [ALL]

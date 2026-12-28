@@ -136,7 +136,9 @@ Use a named tunnel, as above. A quick tunnel (`trycloudflare.com`) does not carr
 
 Three containers run: CARP, a local copy of httpbin for it to misbehave in front of, and `cloudflared`. The first two are on a network with no route to the internet, the LAN, or the host. **Do not point a public instance at `httpbin.org`.** Its `/ip` and `/get` pages repeat the caller's address to whoever asks, and the caller is your own internet connection.
 
-On Proxmox, the same file runs in a small VM (1 core, 1 GB) with Docker installed, which isolates it best, or in an unprivileged LXC container with the `nesting` and `keyctl` features on.
+On Proxmox, the same file runs in a small VM (1 core, 2 GB) with Docker installed, which isolates it best, or in an unprivileged LXC container with the `nesting` and `keyctl` features on.
+
+Leave the `Yarp` log level at `Warning`, because at `Information` YARP logs every address it forwards to, query included.
 
 Leave both dangerous crimes off on a public instance. `crypto.jwt_alg_none` also writes the token's subject into the public ledger.
 
@@ -147,8 +149,11 @@ Visitors are told apart by the address Cloudflare reports. Each limit can be cha
 | Setting                    | Default    | Applies to                                               |
 |----------------------------|------------|----------------------------------------------------------|
 | `RequestsPerMinute`        | 240        | Everything one visitor asks for                          |
+| `RequestsInFlightPerVisitor` | 20       | One visitor's requests being answered at one time        |
+| `RequestsInFlight`         | 400        | The same, for all visitors                               |
 | `ProxiedRequestsPerMinute` | 30         | One visitor's requests to `/proxy`                       |
-| `ProxiedRequestsInFlight`  | 32         | Requests at the backend at one time, all visitors        |
+| `ProxiedRequestsInFlightPerVisitor` | 4 | One visitor's requests at the backend at one time        |
+| `ProxiedRequestsInFlight`  | 32         | The same, for all visitors                               |
 | `LiveFeedsPerVisitor`      | 4          | Dashboards one visitor has open                          |
 | `LiveFeeds`                | 200        | Dashboards open at one time, all visitors                |
 | `LiveFeedKeepAlive`        | `00:00:20` | How often a quiet live feed proves it is still there     |
@@ -158,7 +163,7 @@ Visitors are told apart by the address Cloudflare reports. Each limit can be cha
 
 ### What the public ledger records
 
-`/ledger`, `/honesty`, `/crimes/stream`, and the log record the route a crime was committed on, such as `/proxy/{**catch-all}`. They do not record the path, the query, or the visitor. An error page lists the crimes of its own request and no one else's.
+`/ledger`, `/honesty`, `/crimes/stream`, and the log record the route a crime was committed on, such as `/proxy/{**catch-all}`. They do not record the path, the query, the headers, or the visitor. An error page lists the crimes of its own request and no one else's.
 
 ## Captive portal demo (the full DHCP setup)
 
