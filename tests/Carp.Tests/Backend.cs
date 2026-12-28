@@ -53,6 +53,9 @@ public sealed class Backend : IAsyncDisposable
             await http.Response.WriteAsync("last");
         });
 
+        app.Map("/echo/headers", (HttpContext http) => http.Response.WriteAsync(
+            string.Concat(http.Request.Headers.Select(header => $"{header.Key}: {header.Value}\n"))));
+
         app.MapPost("/upload", async (HttpContext http) =>
         {
             await http.Request.Body.CopyToAsync(Stream.Null);

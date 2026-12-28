@@ -8,8 +8,8 @@ namespace Carp.Limits;
 public static class Visitor
 {
     /// <summary>
-    /// One key per IPv4 address or IPv6 /64. A household is handed a whole /64,
-    /// so counting single IPv6 addresses would let one visitor pose as many.
+    /// One key per IPv4 address or IPv6 /64. A household is handed at least a whole
+    /// /64, so counting single IPv6 addresses would let one visitor pose as many.
     /// </summary>
     public static string KeyFor(HttpContext http)
     {

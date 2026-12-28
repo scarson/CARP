@@ -49,7 +49,52 @@ public sealed class VisitorPrivacyTests : IAsyncLifetime
         Assert.DoesNotContain(Secret, honesty);
         Assert.DoesNotContain(Secret, feed);
         Assert.Contains(_carp.Log, line => line.Contains("[CRIME]"));
-        Assert.DoesNotContain(_carp.Log, line => line.Contains("[CRIME]") && line.Contains(Secret));
+        Assert.DoesNotContain(_carp.Log, line => line.Contains(Secret));
+    }
+
+    [Fact]
+    public async Task What_a_failed_request_carried_stays_out_of_the_log()
+    {
+        await using var carp = Precinct.Open("http://127.0.0.1:1/");
+        using var visitor = carp.Visitor();
+
+        using var reply = await visitor.GetAsync($"/proxy/{Secret}?token={Secret}");
+
+        Assert.Equal(502, (int)reply.StatusCode);
+        Assert.DoesNotContain(carp.Log, line => line.Contains(Secret));
+    }
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    public async Task Request_headers_never_reach_the_public_record(string method)
+    {
+        using var visitor = _carp.Visitor();
+        using var request = new HttpRequestMessage(new HttpMethod(method), "/proxy/sized");
+        request.Headers.Host = $"{Secret}.example";
+        request.Headers.UserAgent.ParseAdd(Secret);
+        request.Headers.Add("Cookie", $"session={Secret}");
+        request.Headers.Add("X-Priority", Secret);
+        using var reply = await visitor.SendAsync(request);
+        Assert.True(reply.Headers.Contains("X-Crime-Id"));
+
+        var ledger = await visitor.GetStringAsync("/ledger");
+
+        Assert.Contains($"\"method\":\"{method}\"", ledger);
+        Assert.DoesNotContain(Secret, ledger);
+        Assert.DoesNotContain(_carp.Log, line => line.Contains(Secret));
+    }
+
+    [Fact]
+    public async Task An_invented_method_is_not_published()
+    {
+        using var visitor = _carp.Visitor();
+        using var request = new HttpRequestMessage(new HttpMethod($"X-{Secret}"), "/proxy/sized");
+        using var reply = await visitor.SendAsync(request);
+        Assert.True(reply.Headers.Contains("X-Crime-Id"));
+
+        Assert.DoesNotContain(Secret, await visitor.GetStringAsync("/ledger"));
+        Assert.DoesNotContain(_carp.Log, line => line.Contains(Secret));
     }
 
     [Fact]

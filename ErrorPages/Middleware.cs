@@ -1,5 +1,6 @@
 using Carp.Crimes;
 using Carp.Ledger;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Carp.ErrorPages;
 
@@ -115,6 +116,14 @@ public sealed class CrimeErrorPageMiddleware
 
         if (http.Request.Headers.TryGetValue("Host", out var host))
             d["host"] = host.ToString();
+
+        if (http.Request.ContentLength is { } sent
+            && http.Features.Get<IHttpMaxRequestBodySizeFeature>()?.MaxRequestBodySize is { } limit
+            && sent > limit)
+        {
+            d["body_bytes"] = sent.ToString();
+            d["limit_bytes"] = limit.ToString();
+        }
         return d;
     }
 }

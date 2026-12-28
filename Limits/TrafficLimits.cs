@@ -4,6 +4,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.Options;
 using Yarp.ReverseProxy.Model;
 using Carp.Endpoints;
@@ -15,8 +16,15 @@ public sealed class TrafficLimits
     /// <summary>All requests from one visitor.</summary>
     [Range(1, int.MaxValue)] public int RequestsPerMinute { get; set; } = 240;
 
+    [Range(1, int.MaxValue)] public int RequestsInFlightPerVisitor { get; set; } = 20;
+
+    /// <summary>Requests being answered at one time, across all visitors.</summary>
+    [Range(1, int.MaxValue)] public int RequestsInFlight { get; set; } = 400;
+
     /// <summary>Requests from one visitor that go on to a backend.</summary>
     [Range(1, int.MaxValue)] public int ProxiedRequestsPerMinute { get; set; } = 30;
+
+    [Range(1, int.MaxValue)] public int ProxiedRequestsInFlightPerVisitor { get; set; } = 4;
 
     /// <summary>Requests at a backend at one time, across all visitors.</summary>
     [Range(1, int.MaxValue)] public int ProxiedRequestsInFlight { get; set; } = 32;
@@ -52,6 +60,10 @@ public static class TrafficLimitsSetup
             .Configure<IOptions<TrafficLimits>>((kestrel, limits) =>
                 kestrel.Limits.MaxRequestBodySize = limits.Value.RequestBodyBytes);
 
+        // The body limit applies only when an endpoint reads the body. Most here never
+        // do, and an unread body waits in memory for as long as the request is open.
+        services.Configure<SocketTransportOptions>(transport => transport.MaxReadBufferSize = 64 * 1024);
+
         services.AddRateLimiter();
         services.AddOptions<Microsoft.AspNetCore.RateLimiting.RateLimiterOptions>()
             .Configure<IOptions<TrafficLimits>>((limiter, limits) =>
@@ -66,7 +78,10 @@ public static class TrafficLimitsSetup
                 };
                 limiter.GlobalLimiter = PartitionedRateLimiter.CreateChained(
                     PerMinute(_ => true, limits.Value.RequestsPerMinute),
+                    AtOnce(_ => true, Visitor.KeyFor, limits.Value.RequestsInFlightPerVisitor),
+                    AtOnce(_ => true, _ => Everyone, limits.Value.RequestsInFlight),
                     PerMinute(IsProxied, limits.Value.ProxiedRequestsPerMinute),
+                    AtOnce(IsProxied, Visitor.KeyFor, limits.Value.ProxiedRequestsInFlightPerVisitor),
                     AtOnce(IsProxied, _ => Everyone, limits.Value.ProxiedRequestsInFlight),
                     AtOnce(IsLiveFeed, Visitor.KeyFor, limits.Value.LiveFeedsPerVisitor),
                     AtOnce(IsLiveFeed, _ => Everyone, limits.Value.LiveFeeds));

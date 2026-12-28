@@ -2,6 +2,9 @@
 // ABOUTME: Proves visitors are told apart by the address Cloudflare reports, and only when it is trusted.
 using System.Net;
 using Carp.Endpoints;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Carp.Tests;
 
@@ -67,6 +70,52 @@ public sealed class TrafficLimitTests : IAsyncLifetime
         await Eventually(async () => await StatusOf(second, "/proxy/sized") == HttpStatusCode.OK);
     }
 
+    [Fact]
+    public async Task One_visitor_cannot_take_every_place_at_the_backend()
+    {
+        await using var carp = Precinct.Open(_backend.Url, new()
+        {
+            ["Limits:ProxiedRequestsInFlightPerVisitor"] = "1",
+            ["Limits:ProxiedRequestsInFlight"] = "2"
+        });
+        using var greedy = carp.Visitor("198.51.100.1");
+        using var other = carp.Visitor("203.0.113.7");
+
+        using var held = await greedy.GetAsync("/proxy/held", HttpCompletionOption.ResponseHeadersRead);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, await StatusOf(greedy, "/proxy/sized"));
+        Assert.Equal(HttpStatusCode.OK, await StatusOf(other, "/proxy/sized"));
+    }
+
+    [Theory]
+    [InlineData("Limits:RequestsInFlightPerVisitor", HttpStatusCode.OK)]
+    [InlineData("Limits:RequestsInFlight", HttpStatusCode.TooManyRequests)]
+    public async Task Requests_of_every_kind_are_capped_at_one_time(string limit, HttpStatusCode forOthers)
+    {
+        await using var carp = Precinct.Open(_backend.Url, new() { [limit] = "1" });
+        using var visitor = carp.Visitor("198.51.100.1");
+        using var other = carp.Visitor("203.0.113.7");
+
+        using var held = await visitor.GetAsync("/proxy/held", HttpCompletionOption.ResponseHeadersRead);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, await StatusOf(visitor, "/honesty"));
+        Assert.Equal(forOthers, await StatusOf(other, "/honesty"));
+    }
+
+    /// <summary>
+    /// An endpoint that never reads its request leaves the body waiting in memory,
+    /// one megabyte per connection unless the transport is told otherwise.
+    /// </summary>
+    [Fact]
+    public async Task An_unread_body_is_allowed_little_memory()
+    {
+        await using var carp = Precinct.Open(_backend.Url);
+
+        var transport = carp.Services.GetRequiredService<IOptions<SocketTransportOptions>>().Value;
+
+        Assert.InRange(transport.MaxReadBufferSize!.Value, 1, 64 * 1024);
+    }
+
     [Theory]
     [InlineData("/crimes/stream")]
     [InlineData("/Crimes/Stream/")]
@@ -109,7 +158,10 @@ public sealed class TrafficLimitTests : IAsyncLifetime
 
         Assert.Equal("received", await accepted.Content.ReadAsStringAsync());
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, refused.StatusCode);
-        Assert.Contains("<title>413 ", await refused.Content.ReadAsStringAsync());
+        var page = await refused.Content.ReadAsStringAsync();
+        Assert.Contains("<title>413 ", page);
+        Assert.Contains("was <code>1001</code> bytes", page);
+        Assert.Contains("limit is <code>1000</code> bytes", page);
     }
 
     [Fact]
