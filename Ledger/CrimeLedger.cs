@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using Carp.Crimes;
 
@@ -12,7 +13,8 @@ public sealed record LedgerEntry(
     string Path,
     string Confession,
     DateTimeOffset CommittedAt,
-    IReadOnlyDictionary<string, string> Evidence
+    IReadOnlyDictionary<string, string> Evidence,
+    [property: JsonIgnore] string RequestId
 );
 
 public sealed class CrimeLedger
@@ -81,6 +83,10 @@ public sealed class CrimeLedger
         }
         return snap;
     }
+
+    /// <summary>Crimes still in the ring buffer that were committed on one request, newest first.</summary>
+    public IReadOnlyList<LedgerEntry> CommittedOn(string requestId) =>
+        Recent(_capacity).Where(e => e.RequestId == requestId).ToList();
 
     public IReadOnlyList<LedgerEntry> RandomSample(int n)
     {
