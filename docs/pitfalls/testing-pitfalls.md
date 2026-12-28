@@ -101,7 +101,7 @@ The test suite itself is code. It decays if not maintained. Messy test infrastru
 
 ## 8. Streaming and Public Surfaces
 
-CARP streams, and it publishes. Both fail quietly. See PUB-1 – PUB-4 in `implementation-pitfalls.md`.
+CARP streams, and it publishes. Both fail quietly. See PUB-1 – PUB-5 in `implementation-pitfalls.md`.
 
 - [ ] **A streamed response is read while it is still being sent.** Hold the sender open and assert the first bytes have arrived. **🔥 Found in this project:** the live feed delivered nothing, and behind a proxy with a timeout the dashboard's synthetic entries hid it.
 - [ ] **Two visitors are used wherever output is public.** One sends a secret, the other reads every public surface. **🔥 Found in this project:** query strings appeared in `/ledger`, `/honesty`, the live feed, and other visitors' error pages.

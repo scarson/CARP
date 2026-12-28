@@ -535,9 +535,10 @@ Cross-cutting engineering decisions that survive scrutiny. The voice rules in §
 READ `docs/pitfalls/implementation-pitfalls.md` before writing code, and `docs/pitfalls/testing-pitfalls.md` before writing tests. Critical items:
 
 - **Never hold a response in memory to decide what to do with it.** The live feed goes silent and large downloads exhaust the container. (PUB-1)
-- **The ledger is public. Nothing a visitor sent goes into a crime.** Record the route and values CARP chose, never a path, query, header, or body. (PUB-2)
+- **The ledger is public. Nothing a visitor sent goes into a crime.** Record the route and values CARP chose, never a path, query, method, header, or body. (PUB-2)
 - **Never key anything on `RemoteIpAddress` directly.** Use `Visitor.KeyFor`. (PUB-3)
 - **Never point a public instance at a backend that echoes its caller's address.** It publishes the host's own. (PUB-4)
+- **Never rely on the body size limit alone.** An endpoint that ignores its request body still pays for it. (PUB-5)
 
 ### Universal Gotchas
 
