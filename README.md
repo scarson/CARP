@@ -51,6 +51,7 @@ The first three tiers are graded technical assessments. The top tier is the cler
 
 | Endpoint                       | Purpose                                                                       |
 |--------------------------------|-------------------------------------------------------------------------------|
+| `/`                            | Redirects to the dashboard                                                    |
 | `/crimes`                      | The dashboard (HTML)                                                          |
 | `/crimes/stream`               | Server-Sent Events stream of new crimes                                       |
 | `/ledger?n=N`                  | Recent N ledger entries as JSON (max 500)                                     |
@@ -112,6 +113,52 @@ Two crimes are dangerous in real deployments and require explicit opt-in:
 - **`crypto.sign_the_void`** computes a real HMAC-SHA256 with a per-process key and adds it as `X-Signature` to write requests. A backend that *trusts* `X-Signature` would now accept the same constant signature on any payload.
 
 Other crimes are harmless to backends — they only affect what the client sees.
+
+## Putting it on the public internet
+
+`compose.yaml` runs CARP behind a [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/). No port is opened, and the address of the machine running it is not published. It needs Docker Engine 28 or later.
+
+1. In the Cloudflare dashboard, under **Networking → Tunnels**, create a tunnel and copy its token.
+2. Add a published application route to the tunnel. Choose the hostname, and give `http://carp:5050` as the service URL.
+3. Put the token in a file named `.env` beside `compose.yaml`. Git ignores this file.
+
+   ```
+   TUNNEL_TOKEN=the token
+   ```
+
+4. Start it.
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+Use a named tunnel, as above. A quick tunnel (`trycloudflare.com`) does not carry the live feed.
+
+Three containers run: CARP, a local copy of httpbin for it to misbehave in front of, and `cloudflared`. The first two are on a network with no route to the internet, the LAN, or the host. **Do not point a public instance at `httpbin.org`.** Its `/ip` and `/get` pages repeat the caller's address to whoever asks, and the caller is your own internet connection.
+
+On Proxmox, the same file runs in a small VM (1 core, 1 GB) with Docker installed, which isolates it best, or in an unprivileged LXC container with the `nesting` and `keyctl` features on.
+
+Leave both dangerous crimes off on a public instance. `crypto.jwt_alg_none` also writes the token's subject into the public ledger.
+
+### Limits
+
+Visitors are told apart by the address Cloudflare reports. Each limit can be changed in the `Limits` section of `appsettings.json`, or by an environment variable such as `Limits__RequestsPerMinute`. A visitor over a limit receives a 429.
+
+| Setting                    | Default    | Applies to                                               |
+|----------------------------|------------|----------------------------------------------------------|
+| `RequestsPerMinute`        | 240        | Everything one visitor asks for                          |
+| `ProxiedRequestsPerMinute` | 30         | One visitor's requests to `/proxy`                       |
+| `ProxiedRequestsInFlight`  | 32         | Requests at the backend at one time, all visitors        |
+| `LiveFeedsPerVisitor`      | 4          | Dashboards one visitor has open                          |
+| `LiveFeeds`                | 200        | Dashboards open at one time, all visitors                |
+| `LiveFeedKeepAlive`        | `00:00:20` | How often a quiet live feed proves it is still there     |
+| `RequestBodyBytes`         | 1048576    | Size of one upload. Larger ones receive the 413          |
+
+`CF-Connecting-IP` is believed only from the machine itself and from the networks listed in `TrustedProxies`. `compose.yaml` lists its own.
+
+### What the public ledger records
+
+`/ledger`, `/honesty`, `/crimes/stream`, and the log record the route a crime was committed on, such as `/proxy/{**catch-all}`. They do not record the path, the query, or the visitor. An error page lists the crimes of its own request and no one else's.
 
 ## Captive portal demo (the full DHCP setup)
 

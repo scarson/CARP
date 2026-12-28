@@ -1,0 +1,61 @@
+# ABOUTME: Puts CARP on the internet through a Cloudflare Tunnel, with no open ports and no home address exposed.
+# ABOUTME: Needs TUNNEL_TOKEN in a .env file beside this one; the tunnel's service URL is http://carp:5050.
+
+services:
+  carp:
+    build: .
+    restart: unless-stopped
+    networks: [inside]
+    environment:
+      # cloudflared is the only visitor on this network that speaks for others.
+      TrustedProxies__0: 172.31.17.0/24
+      ReverseProxy__Clusters__demoCluster__Destinations__destination1__Address: http://backend:8080/
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 200
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  # Stands in for httpbin.org. That service repeats the caller's address back to
+  # whoever asks, and the caller would be this host's own internet connection.
+  backend:
+    image: mccutchen/go-httpbin:2.26.0
+    restart: unless-stopped
+    networks: [inside]
+    environment:
+      # /proxy/redirect-to may send visitors nowhere else, so the hostname cannot lend itself to phishing.
+      ALLOWED_REDIRECT_DOMAINS: example.com
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 100
+    logging: *logging
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.2
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    depends_on: [carp]
+    networks: [inside, outside]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?put the tunnel token in .env}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging: *logging
+
+networks:
+  # No route out: neither CARP nor its backend can reach the internet, the LAN, or
+  # this host. The gateway mode takes the host off the network; it needs Docker 28.
+  inside:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config: [{ subnet: 172.31.17.0/24 }]
+  outside: {}

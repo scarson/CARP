@@ -1,0 +1,8 @@
+.git
+.claude
+.serena
+**/bin
+**/obj
+docs
+tests
+.env
